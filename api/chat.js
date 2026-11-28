@@ -1,6 +1,6 @@
 // Vercel serverless function: POST /api/chat
-// Uses OpenAI. Needs an environment variable named OPENAI_API_KEY in Vercel.
-// Optional: set OPENAI_MODEL in Vercel to change the model without editing code.
+// Uses Google Gemini. Needs an environment variable named GEMINI_API_KEY in Vercel.
+// Optional: set GEMINI_MODEL in Vercel to change the model without editing code.
 
 const SYSTEM_PROMPT =
   "You are StudentHelper, a friendly study assistant for school students. " +
@@ -13,11 +13,11 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ error: "Use POST" });
   }
 
-  const key = process.env.OPENAI_API_KEY;
+  const key = process.env.GEMINI_API_KEY;
   if (!key) {
     return res
       .status(500)
-      .json({ error: "OPENAI_API_KEY is not set in Vercel environment variables." });
+      .json({ error: "GEMINI_API_KEY is not set in Vercel environment variables." });
   }
 
   let body = req.body;
@@ -33,18 +33,29 @@ module.exports = async function handler(req, res) {
     return res.status(400).json({ error: "Send at least one user message." });
   }
 
+  // Gemini calls the assistant role "model"
+  const contents = clean.map((m) => ({
+    role: m.role === "assistant" ? "model" : "user",
+    parts: [{ text: m.content }],
+  }));
+
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+
   try {
-    const r = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: "Bearer " + key,
-      },
-      body: JSON.stringify({
-        model: process.env.OPENAI_MODEL || "gpt-4o-mini",
-        messages: [{ role: "system", content: SYSTEM_PROMPT }, ...clean],
-      }),
-    });
+    const r = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": key,
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          contents,
+        }),
+      }
+    );
 
     const data = await r.json();
     if (!r.ok) {
@@ -52,10 +63,13 @@ module.exports = async function handler(req, res) {
       return res.status(r.status).json({ error: msg });
     }
 
-    const reply =
-      data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+    const parts =
+      data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+    const reply = Array.isArray(parts) ? parts.map((p) => p.text || "").join("") : "";
 
-    return res.status(200).json({ reply: reply || "(no answer returned)" });
+    return res.status(200).json({
+      reply: reply || "I couldn't answer that one. Try rewording your question.",
+    });
   } catch (err) {
     return res.status(500).json({ error: "Server error: " + err.message });
   }
