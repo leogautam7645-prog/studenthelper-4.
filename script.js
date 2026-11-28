@@ -1,83 +1,78 @@
-// Vercel serverless function: POST /api/chat
-// Uses OpenRouter. Needs an environment variable named OPENROUTER_API_KEY in Vercel.
-// Optional: set OPENROUTER_MODEL in Vercel to change the model (default: openrouter/free).
+// StudentHelper front-end script. Loaded by index.html.
+// Sends the conversation to /api/chat and shows the reply.
 
-const SYSTEM_PROMPT =
-  "You are StudentHelper, a friendly study assistant for school students. " +
-  "Explain things step by step in simple language, use short examples, and " +
-  "check understanding with a quick follow-up question when helpful. " +
-  "For homework, guide the student toward the answer rather than just giving it.";
+(function () {
+  var log = document.getElementById("log");
+  var form = document.getElementById("form");
+  var input = document.getElementById("input");
+  var sendBtn = document.getElementById("send");
+  var statusEl = document.getElementById("status");
+  var subject = "";
+  var history = [];
 
-// Remove spaces, line breaks, quotes, and a pasted "Bearer " from a saved value
-function cleanValue(v) {
-  return String(v || "")
-    .trim()
-    .replace(/^Bearer\s+/i, "")
-    .replace(/^["']+|["']+$/g, "")
-    .trim();
-}
-
-module.exports = async function handler(req, res) {
-  if (req.method !== "POST") {
-    return res.status(405).json({ error: "Use POST" });
+  function addMessage(text, kind) {
+    var div = document.createElement("div");
+    div.className = "msg " + kind;
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
   }
 
-  const key = cleanValue(process.env.OPENROUTER_API_KEY);
-  if (!key) {
-    return res
-      .status(500)
-      .json({ error: "OPENROUTER_API_KEY is missing or empty in Vercel environment variables." });
-  }
-  if (!key.startsWith("sk-or-")) {
-    return res.status(500).json({
-      error:
-        "OPENROUTER_API_KEY doesn't look like an OpenRouter key (it should start with sk-or-). Re-copy it from openrouter.ai/keys.",
-    });
-  }
-
-  const model = cleanValue(process.env.OPENROUTER_MODEL) || "openrouter/free";
-
-  let body = req.body;
-  if (typeof body === "string") {
-    try { body = JSON.parse(body); } catch { body = {}; }
-  }
-  const messages = Array.isArray(body && body.messages) ? body.messages : [];
-  const clean = messages
-    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
-    .slice(-20);
-
-  if (clean.length === 0 || clean[clean.length - 1].role !== "user") {
-    return res.status(400).json({ error: "Send at least one user message." });
-  }
-
-  try {
-    const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: "Bearer " + key,
-        "HTTP-Referer": "https://studenthelper-4.vercel.app",
-        "X-Title": "StudentHelper",
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "system", content: SYSTEM_PROMPT }, ...clean],
-      }),
-    });
-
-    let data = {};
-    try { data = await r.json(); } catch (_) {}
-
-    if (!r.ok) {
-      const msg = (data && data.error && data.error.message) || "The AI service returned an error (" + r.status + ").";
-      return res.status(r.status).json({ error: msg });
+  // Subject buttons
+  document.getElementById("subjects").addEventListener("click", function (e) {
+    var btn = e.target.closest("button");
+    if (!btn) return;
+    subject = btn.getAttribute("data-subject");
+    var all = document.querySelectorAll(".subjects button");
+    for (var i = 0; i < all.length; i++) {
+      all[i].classList.toggle("active", all[i] === btn);
     }
+    input.placeholder = "Ask a " + subject + " question...";
+    input.focus();
+  });
 
-    const reply =
-      data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+  // Sending a question
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var text = input.value.trim();
+    if (!text) return;
+    input.value = "";
 
-    return res.status(200).json({ reply: reply || "I couldn't answer that one. Try rewording your question." });
-  } catch (err) {
-    return res.status(500).json({ error: "Server error: " + err.message });
-  }
-};
+    addMessage(text, "user");
+    var content = subject ? "[Subject: " + subject + "] " + text : text;
+    history.push({ role: "user", content: content });
+
+    sendBtn.disabled = true;
+    statusEl.textContent = "● Thinking...";
+    var thinking = addMessage("Thinking...", "bot");
+
+    try {
+      var res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: history }),
+      });
+
+      var data = {};
+      try { data = await res.json(); } catch (err) {}
+
+      if (!res.ok) {
+        throw new Error(data.error || "Request failed (" + res.status + ")");
+      }
+
+      thinking.textContent = data.reply;
+      history.push({ role: "assistant", content: data.reply });
+      statusEl.textContent = "● Ready to help";
+    } catch (err) {
+      thinking.className = "msg error";
+      thinking.textContent = "Sorry, something went wrong: " + err.message;
+      history.pop(); // lets the student retry the same question
+      statusEl.textContent = "● Something went wrong";
+    } finally {
+      sendBtn.disabled = false;
+      log.scrollTop = log.scrollHeight;
+      input.focus();
+    }
+  });
+})();
