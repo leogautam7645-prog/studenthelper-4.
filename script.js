@@ -1,102 +1,83 @@
+// Vercel serverless function: POST /api/chat
+// Uses OpenRouter. Needs an environment variable named OPENROUTER_API_KEY in Vercel.
+// Optional: set OPENROUTER_MODEL in Vercel to change the model (default: openrouter/free).
 
-const API_URL = "https://studenthelper-4.vercel.app/api/chat";
+const SYSTEM_PROMPT =
+  "You are StudentHelper, a friendly study assistant for school students. " +
+  "Explain things step by step in simple language, use short examples, and " +
+  "check understanding with a quick follow-up question when helpful. " +
+  "For homework, guide the student toward the answer rather than just giving it.";
 
-const chat = document.getElementById("chat");
-const form = document.getElementById("chat-form");
-const input = document.getElementById("user-input");
-const sendButton = document.getElementById("send-button");
-const subjectButtons = document.querySelectorAll(".subject-button");
-
-let selectedSubject = "General";
-
-// Add messages to the chat
-function addMessage(message, type) {
-  const messageElement = document.createElement("div");
-
-  messageElement.classList.add("message");
-  messageElement.classList.add(
-    type === "user" ? "user-message" : "bot-message"
-  );
-
-  messageElement.textContent = message;
-  chat.appendChild(messageElement);
-
-  chat.scrollTop = chat.scrollHeight;
-
-  return messageElement;
+// Remove spaces, line breaks, quotes, and a pasted "Bearer " from a saved value
+function cleanValue(v) {
+  return String(v || "")
+    .trim()
+    .replace(/^Bearer\s+/i, "")
+    .replace(/^["']+|["']+$/g, "")
+    .trim();
 }
 
-// Select a school subject
-subjectButtons.forEach((button) => {
-  button.addEventListener("click", () => {
-    selectedSubject = button.dataset.subject;
+module.exports = async function handler(req, res) {
+  if (req.method !== "POST") {
+    return res.status(405).json({ error: "Use POST" });
+  }
 
-    addMessage(
-      "Subject selected: " + selectedSubject,
-      "bot"
-    );
-  });
-});
+  const key = cleanValue(process.env.OPENROUTER_API_KEY);
+  if (!key) {
+    return res
+      .status(500)
+      .json({ error: "OPENROUTER_API_KEY is missing or empty in Vercel environment variables." });
+  }
+  if (!key.startsWith("sk-or-")) {
+    return res.status(500).json({
+      error:
+        "OPENROUTER_API_KEY doesn't look like an OpenRouter key (it should start with sk-or-). Re-copy it from openrouter.ai/keys.",
+    });
+  }
 
-// Send a question to the AI
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
+  const model = cleanValue(process.env.OPENROUTER_MODEL) || "openrouter/free";
 
-  const message = input.value.trim();
+  let body = req.body;
+  if (typeof body === "string") {
+    try { body = JSON.parse(body); } catch { body = {}; }
+  }
+  const messages = Array.isArray(body && body.messages) ? body.messages : [];
+  const clean = messages
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
+    .slice(-20);
 
-  if (!message) return;
-
-  addMessage(message, "user");
-
-  input.value = "";
-  sendButton.disabled = true;
-  sendButton.textContent = "Thinking...";
-
-  const loadingMessage = addMessage(
-    "StudentHelper is thinking...",
-    "bot"
-  );
+  if (clean.length === 0 || clean[clean.length - 1].role !== "user") {
+    return res.status(400).json({ error: "Send at least one user message." });
+  }
 
   try {
-    const response = await fetch(API_URL, {
+    const r = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + key,
+        "HTTP-Referer": "https://studenthelper-4.vercel.app",
+        "X-Title": "StudentHelper",
       },
       body: JSON.stringify({
-        message: message,
-        subject: selectedSubject,
-        grade: "Not specified"
-      })
+        model,
+        messages: [{ role: "system", content: SYSTEM_PROMPT }, ...clean],
+      }),
     });
 
-    const data = await response.json();
+    let data = {};
+    try { data = await r.json(); } catch (_) {}
 
-    loadingMessage.remove();
-
-    if (!response.ok) {
-      throw new Error(data.error || "Something went wrong.");
+    if (!r.ok) {
+      const msg = (data && data.error && data.error.message) || "The AI service returned an error (" + r.status + ").";
+      return res.status(r.status).json({ error: msg });
     }
 
-    addMessage(
-      data.answer || "I couldn't generate an answer.",
-      "bot"
-    );
+    const reply =
+      data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
 
-  } catch (error) {
-    loadingMessage.remove();
-
-    addMessage(
-      "Sorry! I couldn't connect to StudentHelper's AI. " +
-      error.message,
-      "bot"
-    );
-
-    console.error("StudentHelper error:", error);
-
-  } finally {
-    sendButton.disabled = false;
-    sendButton.textContent = "Send";
-    input.focus();
+    return res.status(200).json({ reply: reply || "I couldn't answer that one. Try rewording your question." });
+  } catch (err) {
+    return res.status(500).json({ error: "Server error: " + err.message });
   }
-});
+};
