@@ -1,6 +1,6 @@
 // Vercel serverless function: POST /api/chat
-// Uses Groq. Needs an environment variable named GROQ_API_KEY in Vercel.
-// Optional: set GROQ_MODEL in Vercel to change the model without editing code.
+// Uses OpenAI. Needs an environment variable named OPENAI_API_KEY in Vercel.
+// Optional: set OPENAI_MODEL in Vercel to change the model without editing code.
 
 const SYSTEM_PROMPT =
   "You are StudentHelper, a friendly study assistant for school students. " +
@@ -13,11 +13,11 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ error: "Use POST" });
   }
 
-  const key = process.env.GROQ_API_KEY;
+  const key = process.env.OPENAI_API_KEY;
   if (!key) {
     return res
       .status(500)
-      .json({ error: "GROQ_API_KEY is not set in Vercel environment variables." });
+      .json({ error: "OPENAI_API_KEY is not set in Vercel environment variables." });
   }
 
   let body = req.body;
@@ -34,14 +34,14 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    const r = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + key,
       },
       body: JSON.stringify({
-        model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
+        model: process.env.OPENAI_MODEL || "gpt-4o-mini",
         messages: [{ role: "system", content: SYSTEM_PROMPT }, ...clean],
       }),
     });
