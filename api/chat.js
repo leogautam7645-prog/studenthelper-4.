@@ -1,81 +1,62 @@
-// Vercel serverless function: POST /api/chat  (Groq version - free tier, no credit card)
-// Set GROQ_API_KEY in Vercel -> Project -> Settings -> Environment Variables.
-// Optional: set GROQ_MODEL to pick a specific model. If not set, one is picked automatically.
+// Vercel serverless function: POST /api/chat
+// Uses Groq. Needs an environment variable named GROQ_API_KEY in Vercel.
+// Optional: set GROQ_MODEL in Vercel to change the model without editing code.
 
-const GROQ_URL = "https://api.groq.com/openai/v1";
-let cachedModel = null;
+const SYSTEM_PROMPT =
+  "You are StudentHelper, a friendly study assistant for school students. " +
+  "Explain things step by step in simple language, use short examples, and " +
+  "check understanding with a quick follow-up question when helpful. " +
+  "For homework, guide the student toward the answer rather than just giving it.";
 
-// Picks a chat model from your Groq account if GROQ_MODEL isn't set
-async function pickModel(apiKey) {
-  if (process.env.GROQ_MODEL) return process.env.GROQ_MODEL.trim();
-  if (cachedModel) return cachedModel;
-
-  const r = await fetch(`${GROQ_URL}/models`, {
-    headers: { Authorization: `Bearer ${apiKey}` }
-  });
-  const data = await r.json();
-  if (!r.ok) throw new Error(data?.error?.message || "Could not load Groq models.");
-
-  const skip = /whisper|tts|guard|embed|vision|audio|playai|orpheus/i;
-  const ids = (data.data || []).map(m => m.id).filter(id => !skip.test(id));
-  const preferred = ids.find(id => /llama/i.test(id)) || ids.find(id => /gpt-oss/i.test(id)) || ids[0];
-  if (!preferred) throw new Error("No chat models found on your Groq account.");
-
-  cachedModel = preferred;
-  return cachedModel;
-}
-
-export default async function handler(req, res) {
+module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Use POST" });
   }
 
-  const apiKey = (process.env.GROQ_API_KEY || "").trim().replace(/^["']|["']$/g, "");
-  if (!apiKey) {
-    return res.status(500).json({ error: "GROQ_API_KEY is not set on the server." });
+  const key = process.env.GROQ_API_KEY;
+  if (!key) {
+    return res
+      .status(500)
+      .json({ error: "GROQ_API_KEY is not set in Vercel environment variables." });
   }
 
-  const { subject, messages } = req.body || {};
-  if (!subject || !Array.isArray(messages) || messages.length === 0) {
-    return res.status(400).json({ error: "Missing subject or messages." });
+  let body = req.body;
+  if (typeof body === "string") {
+    try { body = JSON.parse(body); } catch { body = {}; }
   }
+  const messages = Array.isArray(body && body.messages) ? body.messages : [];
+  const clean = messages
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
+    .slice(-20);
 
-  const cleanMessages = messages.slice(-20).map(m => ({
-    role: m.role === "assistant" ? "assistant" : "user",
-    content: String(m.content).slice(0, 4000)
-  }));
-
-  const systemPrompt =
-    `You are StudentHelper, a friendly tutor for students. The current subject is ${subject}. ` +
-    `Explain things step by step in simple language, check understanding, and encourage the student ` +
-    `to think through problems instead of just giving final answers. Keep replies concise.`;
+  if (clean.length === 0 || clean[clean.length - 1].role !== "user") {
+    return res.status(400).json({ error: "Send at least one user message." });
+  }
 
   try {
-    const model = await pickModel(apiKey);
-
-    const response = await fetch(`${GROQ_URL}/chat/completions`, {
+    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + key,
       },
       body: JSON.stringify({
-        model,
-        messages: [{ role: "system", content: systemPrompt }, ...cleanMessages]
-      })
+        model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
+        messages: [{ role: "system", content: SYSTEM_PROMPT }, ...clean],
+      }),
     });
 
-    const data = await response.json();
-    if (!response.ok) {
-      if (response.status === 429) {
-        return res.status(429).json({ error: "Too many questions right now (free limit). Wait a minute and try again." });
-      }
-      return res.status(response.status).json({ error: data?.error?.message || "AI request failed." });
+    const data = await r.json();
+    if (!r.ok) {
+      const msg = (data && data.error && data.error.message) || "The AI service returned an error.";
+      return res.status(r.status).json({ error: msg });
     }
 
-    const reply = data?.choices?.[0]?.message?.content || "(No reply)";
-    return res.status(200).json({ reply });
+    const reply =
+      data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+
+    return res.status(200).json({ reply: reply || "(no answer returned)" });
   } catch (err) {
-    return res.status(500).json({ error: err.message || "Could not reach the AI service." });
+    return res.status(500).json({ error: "Server error: " + err.message });
   }
-}
+};
